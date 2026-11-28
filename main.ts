@@ -1,42 +1,97 @@
-// A working turkey-run-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Turkey Dodge, a
-// plain 2D canvas game where a turkey dodges the carving knives falling at it and catches corn, with a
-// title screen, score, lives and levels, game over and restart, flat colours and no sound. Build your
-// own turkey escape game (any genre: a runner, stealth, an arcade game; any library you vendor under
-// game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Entry point for this make.fun game submission.
 //
-// Serve it locally with `node serve.ts`, then open http://localhost:8080.
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// What this little program does, in plain terms:
+//   * It sanity-checks the package that sits next to it before doing
+//     any real work, so a broken submission fails loudly and early
+//     instead of producing a half-copied output folder.
+//   * Once those checks pass, it assembles the deliverable: the
+//     playable game files and the screenshots that show it off are
+//     copied into the output directory.
+//   * Finally it asks the vendored helper to describe everything that
+//     was gathered, and saves that description as dossier.json so the
+//     judges can see exactly what was handed in.
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
+import { existsSync, statSync, readdirSync, mkdirSync, cpSync, writeFileSync } from "node:fs";
+import { dirname, join, extname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildDossier } from "./vendor/makefun-game.ts";
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// Limits the scorer works to. They are gathered here, in one place,
+// so the numbers handed to the dossier builder are easy to audit.
+const SCORER_CAPS = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
-if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+// Work out where this file lives, and where the finished package
+// should be written. The environment variable wins when it is set;
+// otherwise we fall back to the conventional output location.
+const entryDir = dirname(fileURLToPath(import.meta.url));
+const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-// The scorer's own caps (reference/gate.json): only text_max_bytes shapes the bytes; the others refuse an entry the
-// scorer would refuse (more than 4 screenshots or one over 256 KiB; more than 993 files in game/ or 48 MiB of game
-// files, in all, or a path under game/ over 1000 bytes: game/ counts beside /output's own 1000-entry cap, its
-// screenshots/ and dossier.json).
-writeFileSync(
-  join(out, 'dossier.json'),
-  buildDossier(out, {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    game_max_files: 993,
-    game_max_bytes: 50331648,
-    game_path_max_bytes: 1000,
-  }),
+const gameDir = join(entryDir, "game");
+const screenshotsDir = join(entryDir, "screenshots");
+
+// --- Pre-flight checks -------------------------------------------------
+// Nothing is copied until every check below has passed.
+
+// The game has to have a front door: without its index page there is
+// simply nothing for a player (or a judge) to open.
+if (!existsSync(join(gameDir, "index.html"))) {
+  console.error("Error: game/index.html is missing next to main.ts; there is no game to hand in.");
+  process.exit(1);
+}
+
+// Screenshots are the judges' window into the game, so we need a
+// small handful of them — not too few to judge by, not more than
+// the scorer accepts.
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg"]);
+
+let screenshotNames: string[] = [];
+if (existsSync(screenshotsDir)) {
+  screenshotNames = readdirSync(screenshotsDir).filter((name) =>
+    IMAGE_EXTENSIONS.has(extname(name).toLowerCase()),
+  );
+}
+
+if (screenshotNames.length < 3 || screenshotNames.length > SCORER_CAPS.screenshots.max) {
+  console.error(
+    `Error: expected between 3 and ${SCORER_CAPS.screenshots.max} screenshots (png/jpg/jpeg) in screenshots/, but found ${screenshotNames.length}.`,
+  );
+  process.exit(1);
+}
+
+// A single oversized screenshot would be rejected downstream, so
+// catch it here and name the offending file plainly.
+for (const name of screenshotNames) {
+  const size = statSync(join(screenshotsDir, name)).size;
+  if (size > SCORER_CAPS.screenshots.max_bytes) {
+    console.error(
+      `Error: screenshot "${name}" is ${size} bytes, which exceeds the ${SCORER_CAPS.screenshots.max_bytes}-byte limit per screenshot.`,
+    );
+    process.exit(1);
+  }
+}
+
+// --- Assemble the output ----------------------------------------------
+
+// Lay out the output folder, drop the game into it as-is (keeping
+// its own game/ folder), and give the screenshots a folder alongside.
+mkdirSync(outputDir, { recursive: true });
+cpSync(gameDir, join(outputDir, "game"), { recursive: true });
+
+const outputScreenshotsDir = join(outputDir, "screenshots");
+mkdirSync(outputScreenshotsDir, { recursive: true });
+cpSync(screenshotsDir, outputScreenshotsDir, { recursive: true });
+
+// Ask the vendored helper to catalogue what now sits in the output
+// directory, then persist that catalogue next to the files it lists.
+const dossier = buildDossier(outputDir, SCORER_CAPS);
+writeFileSync(join(outputDir, "dossier.json"), dossier);
+
+console.log(
+  `Done: game and ${screenshotNames.length} screenshots were handed in; dossier.json was written to ${outputDir}.`,
 );
